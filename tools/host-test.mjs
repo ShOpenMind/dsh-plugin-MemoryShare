@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import * as plugin from '../lib/index.js'
 import { MemoryStore, isExpired, normalizeKey } from '../lib/store.js'
+import { idfWeights, tokensOf, weightedOverlap } from '../lib/text.js'
 import { renderMemoryBlock } from '../lib/render.js'
 import { buildReport, formatReport } from '../lib/audit.js'
 
@@ -219,6 +220,36 @@ test('memory_recall：关键词检索与空查询', async (dir) => {
   equal(miss.count, 0, '无命中返回 0')
 })
 
+test('memory_recall：自然语言查询靠字组命中，不要求整串子串', async (dir) => {
+  const host = await mount({ dataDir: dir })
+  const save = host.tools.get('memory_save')
+  const exec = { agent: agentFor('C:\\w', 's1') }
+  await save.execute({ text: '注入预算默认 1800 字，超出部分按条目截断。', tags: ['budget'] }, exec)
+  await save.execute({ text: '用户住在杭州。', tags: ['location'] }, exec)
+  const recall = host.tools.get('memory_recall')
+
+  // 旧实现按空格切词后对整串做子串匹配：「怎么配置注入预算」是一个词，永远命中不了。
+  const hit = await recall.execute({ query: '怎么配置注入预算' }, exec)
+  ok(hit.count >= 1, '整串没有逐字出现也能命中')
+  includes(hit.summary, '注入预算', '命中的是预算那条')
+  excludes(hit.summary, '杭州', '不相干的条目没被拉进来')
+})
+
+test('文本：IDF 让罕见话题词压过高频词', () => {
+  const docs = [
+    tokensOf('记忆 用户 插件 记忆块'),
+    tokensOf('记忆 用户 插件 预算'),
+    tokensOf('记忆 用户 插件 冷热'),
+    tokensOf('鲸鱼娘 桌宠 记忆'),
+  ]
+  const weights = idfWeights(docs)
+  ok(weights.get('鲸鱼') > weights.get('记忆') * 2, '只在一条里出现的词权重明显更高')
+  const query = tokensOf('鲸鱼娘 记忆')
+  const rare = weightedOverlap(tokensOf('鲸鱼娘 桌宠'), query, weights)
+  const common = weightedOverlap(tokensOf('记忆 用户'), query, weights)
+  ok(rare > common, '罕见词命中排在常见词命中前面')
+})
+
 test('memory_forget：按 id 删除与清空作用域', async (dir) => {
   const host = await mount({ dataDir: dir })
   const exec = { agent: agentFor('C:\\work\\alpha', 's-alpha') }
@@ -297,6 +328,15 @@ test('坏文件：备份后从空库继续', async (dir) => {
   includes(text, '(no memories stored yet)', '坏库降级为空库')
   const backups = readdirSync(dir).filter((name) => name.includes('.corrupt-'))
   equal(backups.length, 1, '坏文件被备份而不是删除')
+})
+
+test('存储：loadSync 首轮即有快照，热重载不再闪空库', async (dir) => {
+  seedStore(dir, [entry('预加载就能看到的记忆', { id: 'msync001' })])
+  const store = new MemoryStore({ dir })
+  equal(store.snapshot().length, 0, '未加载时快照是空的')
+  store.loadSync()
+  equal(store.snapshot().length, 1, '同步预加载后立刻有记忆')
+  equal(store.snapshot()[0].id, 'msync001', '条目原样读出')
 })
 
 test('上限淘汰：user 记忆最后才走', async (dir) => {
@@ -550,6 +590,31 @@ test('冷热：memory_update 能改档，合并保留热记忆', async (dir) => 
   equal(readStore(dir).entries.find((item) => item.id === merged.id).tier, 'hot', '合并结果任一条是 hot 就保持 hot')
 })
 
+test('相关性：罕见话题词能压过高频词，topK 只留真正相关的', async (dir) => {
+  seedStore(dir, [
+    entry('记忆 用户 插件 冷热', { id: 'mcommon1', tier: 'cold' }),
+    entry('记忆 用户 插件 预算', { id: 'mcommon2', tier: 'cold' }),
+    // 这条与查询重合 3 个词，但都是每条记忆里都有的高频词。
+    entry('记忆 用户 插件 偏好', { id: 'mcommon3', tier: 'cold' }),
+    // 这条只重合 2 个词，却是整个库里独一无二的罕见词。
+    entry('鲸鱼娘 桌宠', { id: 'mrare01', tier: 'cold' }),
+  ])
+  const host = await mount({ dataDir: dir, relevanceTopK: 1 })
+  const say = (text) => {
+    for (const fn of host.listeners.get('session/event') ?? []) {
+      fn({
+        session: { header: { id: 's-idf' } },
+        event: { type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text }] } },
+      })
+    }
+  }
+  say('鲸鱼娘 记忆 用户 插件 相关吗')
+  const block = sectionText(host, 'C:\\work\\alpha', 's-idf')
+  includes(block, '桌宠', '罕见词命中的条目被选中')
+  excludes(block, '偏好', '只重合高频词的条目让位')
+  includes(block, 'cold not loaded', '其余冷记忆明确没加载')
+})
+
 test('冷热：预算紧张时先砍冷记忆', async (dir) => {
   const text = renderMemoryBlock({
     entries: [
@@ -573,6 +638,38 @@ test('memory_save：近重复时给出 similar 提示', async (dir) => {
   equal(second.similar, first.id, '相似条目指向已有那条')
   includes(second.summary, 'memory_update', 'summary 教它怎么合并')
   equal(readStore(dir).entries.length, 2, '提示不等于自动合并')
+})
+
+test('memory_save：跨作用域近重复也提示，别在两个作用域各存一份', async (dir) => {
+  const host = await mount({ dataDir: dir })
+  const save = host.tools.get('memory_save')
+  const exec = { agent: agentFor('C:\\work\\alpha', 's-alpha') }
+  const user = await save.execute({ text: '用户要求所有回答用中文，代码注释用英文，测试断言用中文。' }, exec)
+  const workspace = await save.execute(
+    { text: '用户要求所有回答用中文，代码注释用英文。', scope: 'workspace' },
+    exec,
+  )
+  equal(workspace.similar, user.id, '跨作用域也给出相似条目 id')
+  equal(workspace.similarScope, 'user', '说明相似条目在哪个作用域')
+  includes(workspace.summary, 'user 作用域', 'summary 点明别各存一份')
+  includes(workspace.summary, 'memory_forget', '给出删掉这一条的办法')
+  equal(readStore(dir).entries.length, 2, '跨作用域重复也只提示，不自动合并')
+})
+
+test('渲染：临期条目带剩余天数，远期与已过期的不带', async () => {
+  const day = 24 * 60 * 60 * 1000
+  const now = Date.now()
+  const text = renderMemoryBlock({
+    entries: [
+      entry('三天后失效的临时记忆', { id: 'mexpsoon', createdAt: now - day, ttlDays: 4 }),
+      entry('永不过期的记忆', { id: 'mexpnone', createdAt: now - day }),
+      entry('一个月后才失效', { id: 'mexplater', createdAt: now, ttlDays: 30 }),
+    ],
+    now,
+  })
+  includes(text, '(expires in 3d)', '剩余 3 天时标出来')
+  excludes(text, 'expires in 29d', '超过 7 天不打扰')
+  includes(text, 'mexpnone', '无 TTL 的照常注入')
 })
 
 test('memory_save：超出注入预算时警告', async (dir) => {
@@ -647,6 +744,24 @@ test('冷热：审计把常驻成本和满载上限分开报', async (dir) => {
   includes(text, '常驻成本', '报告常驻成本')
   includes(text, '满载上限', '报告满载上限')
   includes(text, '热 1 条', '报出冷热条数')
+})
+
+test('成本审计：临期条目单列一行，和已过期分开', async (dir) => {
+  const day = 24 * 60 * 60 * 1000
+  const now = Date.now()
+  seedStore(dir, [
+    entry('三天后失效的临时记忆', { id: 'maudsoon', createdAt: now - day, ttlDays: 4 }),
+    entry('早该消失的旧记忆', { id: 'maudgone', createdAt: now - 10 * day, ttlDays: 1 }),
+    entry('永不过期的记忆', { id: 'maudever', createdAt: now }),
+  ])
+  const report = await buildReport({ dir })
+  equal(report.expiringSoon.length, 1, '临期只算还没过期的那条')
+  equal(report.expiringSoon[0].id, 'maudsoon', '临期的是 maudsoon')
+  equal(report.expiringSoon[0].daysLeft, 3, '剩余 3 天')
+  equal(report.expired.length, 1, '过期条目另有名单')
+  const text = formatReport(report)
+  includes(text, '临期', '报告有临期一行')
+  includes(text, 'maudsoon(3d)', '标出剩余天数')
 })
 
 /* ------------------------------------------------------------------ 运行 */

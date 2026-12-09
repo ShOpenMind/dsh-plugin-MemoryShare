@@ -1,10 +1,9 @@
 // 用真实的 cordis 运行时挂载一次插件，验证生命周期（inject / effect / 注销）而不只是 fake host。
 // cordis 路径从 DSH_CORDIS 环境变量或常见的 asar-src 位置解析；找不到就 SKIP，保持可移植。
 // 用法：node tools/cordis-mount-test.mjs
-import { existsSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import * as plugin from '../lib/index.js'
 
@@ -79,6 +78,45 @@ await ctx.registry.delete(plugin)
 await new Promise((resolve) => setTimeout(resolve, 50))
 check('注销后提示词段被移除', !sections.has('memory-share'))
 check('注销后工具被移除', tools.size === 0)
+
+// 0.7.1：apply 同步预加载 —— 挂载后不等异步读盘，首轮渲染就应带出磁盘上的旧记忆。
+const seededDir = mkdtempSync(join(tmpdir(), 'memory-share-sync-'))
+writeFileSync(join(seededDir, 'memories.json'), JSON.stringify({
+  version: 1,
+  updatedAt: new Date().toISOString(),
+  entries: [{
+    id: 'msync001',
+    text: '同步预加载的旧记忆',
+    scope: 'user',
+    key: '',
+    tags: [],
+    tier: 'hot',
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  }],
+}, null, 2))
+const seededSections = new Map()
+const syncCtx = new Context()
+syncCtx.provide('systemPrompt', {
+  section(spec) {
+    seededSections.set(spec.name, spec)
+    return () => seededSections.delete(spec.name)
+  },
+})
+syncCtx.provide('tools', {
+  register() {
+    return () => {}
+  },
+})
+syncCtx.plugin(plugin, { dataDir: seededDir })
+await Promise.resolve()
+const firstBlock = seededSections.get('memory-share')?.text({
+  agent: { id: 'sess-2', session: { header: { id: 'sess-2', cwd: 'C:\\work\\alpha' } } },
+})
+check('挂载后首轮渲染就带出旧记忆（loadSync）', typeof firstBlock === 'string' && firstBlock.includes('同步预加载的旧记忆'))
+await syncCtx.registry.delete(plugin)
+await new Promise((resolve) => setTimeout(resolve, 20))
+rmSync(seededDir, { recursive: true, force: true })
 
 rmSync(dir, { recursive: true, force: true })
 
