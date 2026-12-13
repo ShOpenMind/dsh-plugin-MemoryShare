@@ -1,5 +1,7 @@
 // dsh-plugin-MemoryShare 网页客户端半区（构建前源码，经 tools/build.mjs 打包为 lib/client.js）。
-// 在「设置 → 插件」里注册一个「记忆」标签页：列出全部长期记忆，可改正文、可删单条。
+// 在「设置 → 记忆」注册一个设置页（DSH 0.3 起「设置 → 插件」的 settings.plugins.tab 槽位已删除，
+// 插件设置页改由 settings.section 承载；插件页面会按包名把同一条目挂到对应插件行/页面上）。
+// 页面列出全部长期记忆，可改正文、可删单条。
 // 入口为纯 CJS（require 形式），与 dsh-plugin-mind-tree 的加载模式一致。
 // License: MIT
 const React = require('react')
@@ -7,7 +9,9 @@ const { TYPERT_REMOTE } = require('../lib/remote.js')
 
 const PACKAGE_ID = 'dsh-plugin-memory-share'
 const NAMESPACE = 'memoryShare'
-const SLOT = 'settings.plugins.tab'
+// DSH 0.3.0-rc.1：settings.plugins.tab 已随「设置 → 内置插件」分区删除，改用 settings.section。
+// renderer 是 ui-settings-general 的 settings.section.view Factory，条目仍按 id/order/label 排序渲染。
+const SLOT = 'settings.section'
 const h = React.createElement
 
 const MESSAGES = {
@@ -221,6 +225,7 @@ export function apply(ctx) {
   style.textContent = CSS
   document.head.appendChild(style)
 
+  // 同一份注册在「设置」与插件页面两处渲染；插件页面里 close() 只回退到上一个视图，不负责关闭设置。
   const dispose = ctx.slots.inject(SLOT, () => ctx.slots.register({
     name: SLOT,
     id: `${PACKAGE_ID}/memory`,

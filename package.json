@@ -1,7 +1,7 @@
 {
   "name": "dsh-plugin-memory-share",
-  "version": "0.7.1",
-  "description": "dsh-plugin-MemoryShare — 跨会话共享的长期记忆（冷热两档：hot 每会话常驻、cold 按当前话题加载）：被动注入系统提示词，配 memory_save / memory_update / memory_recall / memory_forget 四个工具、成本审计（--audit），以及「设置 → 插件 → 记忆」管理页。",
+  "version": "0.7.2",
+  "description": "dsh-plugin-MemoryShare — 跨会话共享的长期记忆（冷热两档：hot 每会话常驻、cold 按当前话题加载）：被动注入系统提示词，配 memory_save / memory_update / memory_recall / memory_forget 四个工具、成本审计（--audit），以及「设置 → 记忆」管理页（插件页面同款入口）。",
   "type": "module",
   "license": "MIT",
   "author": {
@@ -51,6 +51,7 @@
     "demo": "node tools/demo.mjs"
   },
   "engines": {
+    "dsh": "^0.3.0-rc.1",
     "node": ">=22"
   },
   "dependencies": {

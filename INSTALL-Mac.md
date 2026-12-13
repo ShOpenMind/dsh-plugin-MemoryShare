@@ -24,6 +24,9 @@
    > **用桌面版 App**(`/Applications/DeepSeek Harness.app`)的话跳过这步,直接打开 App。
    > 下文的「重启」对桌面版 = **完全退出(`Command + Q`)再打开**。
 
+   > 本插件要求 **DSH `0.3.0-rc.1` 及以上**(见 `package.json` 的 `engines.dsh = "^0.3.0-rc.1"`)。
+   > 更早版本没有 `settings.section` 设置页槽位,「记忆」页不会出现。
+
 ---
 
 ## 二、安装插件(三选一)
@@ -45,10 +48,10 @@ https://github.com/ShOpenMind/dsh-plugin-MemoryShare/releases/latest/download/ds
 
 ### 方式 2:本地 tarball
 
-把 `dsh-plugin-memory-share-0.2.0.tgz` 放到 `~/Downloads`,然后:
+把 `dsh-plugin-memory-share-0.7.2.tgz` 放到 `~/Downloads`,然后:
 
 ```sh
-dsh plugin --profile desktop add "file:$HOME/Downloads/dsh-plugin-memory-share-0.2.0.tgz"
+dsh plugin --profile desktop add "file:$HOME/Downloads/dsh-plugin-memory-share-0.7.2.tgz"
 ```
 
 （`desktop` 换成你实际的 profile 名;没有 `dsh` 命令就用方式 1 或 3。）
@@ -85,7 +88,7 @@ dsh plugin --profile desktop add "file:$PWD"
 | 「记住,这个项目用 pnpm」 | 存为工作区记忆,只在那个目录生效 |
 | 「你记得我喜欢什么吗」 | agent 从系统提示词里直接读出来 |
 
-想管理:设置 → 内置插件 → 记忆,可以**编辑**正文、**删除**(点两次确认)。
+想管理:设置 → 记忆(0.3 起「设置 → 内置插件」分区已删除;插件页面也有同名入口),可以**编辑**正文、**删除**(点两次确认)。
 
 数据在 `~/.dsh/memory-share/memories.json`,纯 JSON,想备份直接拷这个文件。
 

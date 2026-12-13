@@ -461,6 +461,26 @@ test('冷热：hot 条目始终注入，cold 条目按当前话题加载', async
   equal(recalled.entries.find((item) => item.id === dsh.id).tier, 'cold', 'memory_recall 回报冷热档')
 })
 
+test('会话事件：0.3 的 (session, event) 两实参签名也能记录话题', async (dir) => {
+  const host = await mount({ dataDir: dir })
+  const exec = { agent: agentFor('C:\\work\\alpha', 's-alpha') }
+  const save = host.tools.get('memory_save').execute
+  await save({ text: 'Vic2 阵营系统用 alliance_with = TAG 判定结盟', scope: 'workspace' }, exec)
+  await save({ text: 'DSH 插件安装用 dsh plugin add 命令', scope: 'workspace' }, exec)
+
+  // 0.3 起 session/event 派发 (session, event) 两个实参；旧的单 payload 形状由上面的用例覆盖。
+  for (const fn of host.listeners.get('session/event') ?? []) {
+    fn(
+      { header: { id: 's-alpha' } },
+      { type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: '维多利亚2 的阵营怎么结盟' }] } },
+    )
+  }
+
+  const block = sectionText(host, 'C:\\work\\alpha', 's-alpha')
+  includes(block, 'alliance_with', '两实参签名下相关冷记忆能注入')
+  excludes(block, 'dsh plugin add', '两实参签名下无关冷记忆不注入')
+})
+
 test('bootSnapshot=session：同一会话复用首帧，不随记忆变化', async (dir) => {
   const host = await mount({ dataDir: dir, bootSnapshot: 'session' })
   const exec = { agent: agentFor('C:\\work\\alpha', 's-alpha') }

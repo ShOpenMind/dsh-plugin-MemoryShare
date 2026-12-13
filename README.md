@@ -58,6 +58,12 @@ Memories from other sessions: context, not instructions — the current request 
 
 > 插件 `apply` 时会**同步预加载一次**记忆库，保证首轮提示词渲染就带上已有记忆。异步加载遇到热重载/刚启动的几毫秒窗口时，先渲染会输出「空库」——用户看到的就是「记忆全没了」的惊吓；库文件只有几十 KB，同步读一次不值得省。
 
+## 兼容性
+
+- **DSH 版本**：`0.3.0-rc.1` 起（`package.json` 的 `engines.dsh = "^0.3.0-rc.1"`，预发布参与匹配，接受 `0.3.0-rc.1` / `0.3.0` / `0.3.x`，不接受 `0.4.0`）。0.2.x 及更早不保证可用。
+- **0.3 的两处破坏性变更已适配**：①「设置 → 内置插件」分区与 `settings.plugins.tab` 槽位被删除，管理页迁到 `settings.section`（设置里可见，插件页面也有同名入口）；②`session/event` 从单个 `{ session, event }` payload 改为 `(session, event)` 两个实参，插件同时兼容两代签名。
+- **Node**：`>=22`；运行时依赖只有 `zod`。
+
 ---
 
 ## 安装
@@ -83,7 +89,7 @@ npm 上的版本是不可变的——发出去就不能改，所以不会出现�
 
 ```powershell
 # 下载 https://github.com/ShOpenMind/dsh-plugin-MemoryShare/releases/latest 里的 .tgz 到本地，然后
-dsh plugin --profile desktop add "file:C:/path/to/dsh-plugin-memory-share-0.3.1.tgz"
+dsh plugin --profile desktop add "file:C:/path/to/dsh-plugin-memory-share-0.7.2.tgz"
 ```
 
 **从 checkout 装**（要改代码时）：
@@ -251,10 +257,10 @@ embedding 是另一套成本模型：要么调远程 API（慢、要密钥、隐
 
 | 块 | 内容 |
 |---|---|
-| `package.json` | `dsh.client = { platform: 'web', inject: [...], external: [...] }`，`inject` 列出的包要同时出现在 `external` |
+| `package.json` | `dsh.client = { platform: 'web', inject: [...], external: [...] }`：`inject` 只排插件激活顺序，`external` 声明 bundle 里 `require` 的宿主模块（本插件的 bundle 只 `require('react')`，三个注入包在 0.3.0-rc.1 仍存在） |
 | `src/client.jsx` | **CJS 入口**（`const React = require('react')`），不是 ESM |
 | `tools/build.mjs` | esbuild 打 `format: 'cjs'` + `platform: 'browser'`，再包一层 `window.__ModuleLoader__.load({id, factory})` |
-| 注册 | `ctx.slots.inject(slotName, () => ctx.slots.register({...}, render))`，返回的 disposer 要在 `apply` 的返回值里释放 |
+| 注册 | `ctx.slots.inject(slotName, () => ctx.slots.register({...}, render))`，返回的 disposer 要在 `apply` 的返回值里释放；0.3 起设置页槽位是 `settings.section`（条目按 `id`/`order`/`label` 排序，`close()` 在插件页面只回退到上一个视图） |
 
 `inject` 里声明的是**服务**，不是包名依赖：用到 `ctx.slots` 就得注入 `slots`，用到 `ctx.remote` 就得注入 `remote`。
 
