@@ -9,8 +9,8 @@ const { TYPERT_REMOTE } = require('../lib/remote.js')
 
 const PACKAGE_ID = 'dsh-plugin-memory-share'
 const NAMESPACE = 'memoryShare'
-// DSH 0.3.0-rc.1：settings.plugins.tab 已随「设置 → 内置插件」分区删除，改用 settings.section。
-// renderer 是 ui-settings-general 的 settings.section.view Factory，条目仍按 id/order/label 排序渲染。
+// DSH 0.3.0-rc.1 起：settings.plugins.tab 已随「设置 → 内置插件」分区删除，改用 settings.section（0.4 仍沿用）。
+// renderer 是 ui-settings-general 的 settings.section.view Factory，条目按 id/order/label 排序渲染；0.4 的 label 支持 thunk（这里传 () => MESSAGES.title）。
 const SLOT = 'settings.section'
 const h = React.createElement
 
@@ -49,13 +49,14 @@ function ensureService(ctx) {
         if (!message.includes('already mounted')) throw error
       }
       // 2) 命名空间服务要过 inject 门禁：ctx.remote.memoryShare 不能裸取，
-      //    必须用 `remote.<ns>` 声明注入（与 dsh-plugin-mind-tree 的 useService 同款写法）。
+      //    必须声明注入。DSH 0.4 起关联服务键用冒号 `remote:<ns>`（点号写法只是 P19 过渡兼容，
+      //    旧版 cordis 不认冒号）；属性访问仍是 scope.remote[NAMESPACE]。
       return await new Promise((resolve, reject) => {
         const timer = setTimeout(() => {
           reject(new Error('记忆服务不可用：宿主未暴露 memoryShare（重启 DSH 后重试）'))
         }, 8000)
         try {
-          const fiber = ctx.inject([`remote.${NAMESPACE}`], (scope) => {
+          const fiber = ctx.inject([`remote:${NAMESPACE}`], (scope) => {
             const service = scope.remote[NAMESPACE]
             if (!service) return
             clearTimeout(timer)

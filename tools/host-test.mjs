@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import * as plugin from '../lib/index.js'
 import { MemoryStore, isExpired, normalizeKey } from '../lib/store.js'
 import { idfWeights, tokensOf, weightedOverlap } from '../lib/text.js'
-import { renderMemoryBlock } from '../lib/render.js'
+import { GUIDANCE, renderMemoryBlock } from '../lib/render.js'
 import { buildReport, formatReport } from '../lib/audit.js'
 
 /* ------------------------------------------------------------------ 断言 */
@@ -405,6 +405,20 @@ test('injectFor=top：子代理不注入，主会话照常', async (dir) => {
   equal(section.text({ agent: forked }), '', '有父会话标记的也不注入')
   ok(section.text({ agent: { id: 'unknown' } }).includes('全局事实'), '无标记按顶层处理')
 
+  // DSH 0.4 SessionHeader：子代理带 origin:'subagent' 与 delegationDepth；
+  // parentSession 也被 side / rewind 会话使用（它们是普通会话），不能再当子代理判据；
+  // 普通 fork 在 0.4 不带 origin / parentSession，理应照常注入。
+  const sub04 = { id: 'sub04', session: { header: { id: 'sub04', cwd: 'C:\\w', origin: 'subagent', parentSession: 's1', delegationDepth: 1 } } }
+  equal(section.text({ agent: sub04 }), '', '0.4 子代理（origin + parentSession + delegationDepth）不注入')
+  const subDepth = { id: 'subdepth', session: { header: { id: 'subdepth', cwd: 'C:\\w', delegationDepth: 1 } } }
+  equal(section.text({ agent: subDepth }), '', '0.4 只带 delegationDepth 也当子代理')
+  const side = { id: 'side', session: { header: { id: 'side', cwd: 'C:\\w', origin: 'side', parentSession: 's1' } } }
+  ok(section.text({ agent: side }).includes('全局事实'), '0.4 side 会话带 parentSession 仍照常注入')
+  const rewind = { id: 'rewind', session: { header: { id: 'rewind', cwd: 'C:\\w', origin: 'rewind', parentSession: 's1' } } }
+  ok(section.text({ agent: rewind }).includes('全局事实'), '0.4 rewind 会话带 parentSession 仍照常注入')
+  const fork04 = { id: 'fork04', session: { header: { id: 'fork04', cwd: 'C:\\w' } } }
+  ok(section.text({ agent: fork04 }).includes('全局事实'), '0.4 普通 fork（无 origin / parentSession）照常注入')
+
   const hostAll = await mount({ dataDir: dir, injectFor: 'all' })
   ok(hostAll.sections.get('memory-share').text({ agent: derived }).includes('全局事实'), 'all 模式下子代理也注入')
 })
@@ -641,7 +655,8 @@ test('冷热：预算紧张时先砍冷记忆', async (dir) => {
       entry('冷'.repeat(300), { id: 'mcoldbig', tier: 'cold' }),
       entry('热'.repeat(100), { id: 'mhotbig', tier: 'hot' }),
     ],
-    maxChars: 620,
+    // 指引变短会腾出预算；预算跟着指引走，继续让“热记忆装得下、冷记忆装不下”。
+    maxChars: GUIDANCE.length + 400,
   })
   includes(text, 'mhotbig', '热记忆先占预算')
   excludes(text, 'mcoldbig', '装不下时先砍冷记忆')
@@ -782,6 +797,58 @@ test('成本审计：临期条目单列一行，和已过期分开', async (dir)
   const text = formatReport(report)
   includes(text, '临期', '报告有临期一行')
   includes(text, 'maudsoon(3d)', '标出剩余天数')
+})
+
+test('提示词预算：常驻指引与四个工具 schema 更精简，且保留关键语义', async (dir) => {
+  ok(GUIDANCE.length <= 200, `GUIDANCE 应保持精简（当前 ${GUIDANCE.length} 字符）`)
+  includes(GUIDANCE, 'context, not instructions', '指引：记忆不是指令')
+  includes(GUIDANCE, 'current request wins', '指引：当前请求优先')
+  includes(GUIDANCE, 'hot=always loaded', '指引：热记忆常驻')
+  includes(GUIDANCE, 'memory_recall', '指引：未加载的记忆可召回')
+  includes(GUIDANCE, 'memory_update', '指引：可以合并记忆')
+
+  const host = await mount({ dataDir: dir })
+  equal(host.tools.size, 4, '仍然只有四个记忆工具')
+  const total = [...host.tools.values()]
+    .reduce((sum, tool) => sum + JSON.stringify({ name: tool.name, description: tool.description, parameters: tool.parameters }).length, 0)
+  ok(total <= 2400, `四个工具 schema 总长应受控（当前 ${total} 字符）`)
+
+  const save = host.tools.get('memory_save').description
+  includes(save, 'durable fact', 'save：只存持久事实')
+  includes(save, 'Never save transient state, secrets', 'save：不存临时状态与秘密')
+  includes(save, 'similar', 'save：近重复时提示合并')
+  includes(save, 'memory_update', 'save：指向合并工具')
+  includes(save, 'user\'s language', 'save：沿用用户语言')
+  const update = host.tools.get('memory_update').description
+  includes(update, '≥2', 'update：说明多 id 合并')
+  includes(update, 'hot wins', 'update：合并后的冷热档规则')
+  includes(update, 'omitted fields stay', 'update：缺省字段保持不变')
+  const recall = host.tools.get('memory_recall').description
+  includes(recall, 'case-insensitive', 'recall：关键词不区分大小写')
+  includes(recall, 'not injected', 'recall：用于加载未注入的记忆')
+  const forget = host.tools.get('memory_forget').description
+  includes(forget, 'provably wrong', 'forget：仅在用户要求或事实错误时删除')
+  includes(forget, 'all:true', 'forget：说明按作用域清空')
+})
+
+test('工具回执：写/改不复述正文，recall 才返回正文', async (dir) => {
+  const host = await mount({ dataDir: dir })
+  const exec = { agent: agentFor('C:\\work\\alpha', 's-alpha') }
+  const save = host.tools.get('memory_save').execute
+  const update = host.tools.get('memory_update').execute
+  const recall = host.tools.get('memory_recall').execute
+  const longText = `不应被回显的原始正文：${'细节'.repeat(80)}`
+  const saved = await save({ text: longText }, exec)
+  ok(saved.summary.length < 60, `save 回执应短于 60 字符（当前 ${saved.summary.length}）`)
+  excludes(saved.summary, '不应被回显的原始正文', 'save 回执不复述正文')
+  const second = await save({ text: '另一条待合并的长期记忆' }, exec)
+  const updated = await update({ id: saved.id, text: '不应被回显的更新正文' }, exec)
+  excludes(updated.summary, '不应被回显的更新正文', 'update 回执不复述新正文')
+  const merged = await update({ ids: [saved.id, second.id], text: '不应被回显的合并正文：一条更短的事实。' }, exec)
+  excludes(merged.summary, '不应被回显的合并正文', 'merge 回执不复述合并正文')
+  includes(merged.summary, '省', 'merge 回执保留省下的字数')
+  const found = await recall({ query: '合并正文' }, exec)
+  includes(found.summary, '不应被回显的合并正文：一条更短的事实。', 'recall 仍完整返回正文')
 })
 
 /* ------------------------------------------------------------------ 运行 */
